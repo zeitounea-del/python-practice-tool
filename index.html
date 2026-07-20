@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Python Practice Tool</title>
+
+    <!-- Production React builds (faster, no dev console warnings) -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body style="margin: 0; background-color: #f5f5f0;">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState } = React;
+
+        // --- Buyer's API key: stored ONLY in their own browser, never sent anywhere but Anthropic ---
+        const KEY_STORAGE = "anthropic_api_key";
+        function loadKey() { try { return localStorage.getItem(KEY_STORAGE) || ""; } catch (e) { return ""; } }
+        function saveKey(k) { try { localStorage.setItem(KEY_STORAGE, k); } catch (e) {} }
+        function clearKey() { try { localStorage.removeItem(KEY_STORAGE); } catch (e) {} }
+
+        const CONCEPTS = [
+            "Variables & data types",
+            "Conditionals (if, elif, else)",
+            "While loops",
+            "For loops & range",
+            "Functions & return values",
+            "Lists",
+            "Dictionaries",
+            "Exceptions (try, except)",
+            "String methods",
+            "Nested loops",
+            "Boolean expressions",
+            "F-strings",
+        ];
+
+        const DIFFICULTIES = ["Easy", "Medium", "Hard"];
+
+        const S = {
+            wrap: { fontFamily: "system-ui, sans-serif", maxWidth: 600, margin: "0 auto", padding: "1.5rem 1rem", color: "#1a1a1a" },
+            card: { background: "#f9f9f7", border: "0.5px solid #e0e0d8", borderRadius: 12, padding: "1rem 1.25rem", marginBottom: "1rem" },
+            label: { fontSize: 12, fontWeight: 500, color: "#666", display: "block", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.05em" },
+            select: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "0.5px solid #ccc", fontSize: 14, background: "#fff", color: "#1a1a1a" },
+            input: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "0.5px solid #ccc", fontSize: 13, background: "#fff", color: "#1a1a1a", boxSizing: "border-box", fontFamily: "monospace" },
+            primaryBtn: (disabled) => ({ width: "100%", padding: "10px", borderRadius: 8, border: "none", background: disabled ? "#ccc" : "#1a1a1a", color: "#fff", fontSize: 14, fontWeight: 500, cursor: disabled ? "not-allowed" : "pointer" }),
+            secondaryBtn: (disabled) => ({ width: "100%", padding: "8px", borderRadius: 8, border: "0.5px solid #ccc", background: disabled ? "#f0f0ee" : "#fff", color: disabled ? "#999" : "#333", fontSize: 13, cursor: disabled ? "not-allowed" : "pointer" }),
+            errorBox: { background: "#FCEBEB", border: "0.5px solid #F09595", borderRadius: 8, padding: "10px 14px", fontSize: 13, color: "#791F1F", marginBottom: 12 },
+            hintBox: { background: "#fff", border: "0.5px solid #e0e0d8", borderLeft: "3px solid #378ADD", borderRadius: "0 8px 8px 0", padding: "8px 12px", marginBottom: 8, fontSize: 13, color: "#333", lineHeight: 1.5 },
+            ideaHeader: { background: "#1a1a1a", padding: "10px 16px", display: "flex", alignItems: "center", justifyContent: "space-between" },
+            ideaBody: { padding: "1rem 1.25rem", background: "#fff" },
+            textarea: { width: "100%", minHeight: 140, padding: "10px 12px", borderRadius: 8, border: "0.5px solid #ccc", fontSize: 13, fontFamily: "monospace", color: "#1a1a1a", background: "#fff", resize: "vertical", boxSizing: "border-box", lineHeight: 1.6 },
+        };
+
+        const diffColor = {
+            Easy: { bg: "#EAF3DE", text: "#27500A" },
+            Medium: { bg: "#FAEEDA", text: "#633806" },
+            Hard: { bg: "#FCEBEB", text: "#791F1F" },
+        };
+
+        function Pill({ label, color }) {
+            return <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 99, fontWeight: 500, background: color.bg, color: color.text }}>{label}</span>;
+        }
+
+        function SectionLabel({ children }) {
+            return <div style={{ fontSize: 11, fontWeight: 500, color: "#999", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 2 }}>{children}</div>;
+        }
+
+        function PythonPracticeGenerator() {
+            const [apiKey, setApiKey] = useState(loadKey());
+            const [keyDraft, setKeyDraft] = useState("");
+            const [editingKey, setEditingKey] = useState(false);
+
+            const [concept, setConcept] = useState(CONCEPTS[0]);
+            const [difficulty, setDifficulty] = useState("Easy");
+            const [idea, setIdea] = useState(null);
+            const [hints, setHints] = useState([]);
+            const [hintCount, setHintCount] = useState(0);
+            const [loadingIdea, setLoadingIdea] = useState(false);
+            const [loadingHint, setLoadingHint] = useState(false);
+            const [code, setCode] = useState("");
+            const [review, setReview] = useState(null);
+            const [loadingReview, setLoadingReview] = useState(false);
+            const [showReview, setShowReview] = useState(false);
+            const [error, setError] = useState(null);
+            const [activeTab, setActiveTab] = useState("hints");
+
+            const hasKey = apiKey.trim().length > 0;
+
+            function handleSaveKey() {
+                const k = keyDraft.trim();
+                if (!k) return;
+                saveKey(k);
+                setApiKey(k);
+                setKeyDraft("");
+                setEditingKey(false);
+                setError(null);
+            }
+
+            function handleRemoveKey() {
+                clearKey();
+                setApiKey("");
+                setKeyDraft("");
+                setEditingKey(false);
+            }
+
+            // Calls Anthropic directly using the BUYER'S key, which lives only in their browser.
+            async function callClaude(messages, system) {
+                if (!hasKey) {
+                    setEditingKey(true);
+                    throw new Error("Add your Anthropic API key above to start.");
+                }
+                const res = await fetch("https://api.anthropic.com/v1/messages", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "x-api-key": apiKey.trim(),
+                        "anthropic-version": "2023-06-01",
+                        "anthropic-dangerous-direct-browser-access": "true",
+                    },
+                    body: JSON.stringify({ model: "claude-haiku-4.5", max_tokens: 1000, system, messages }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    const msg = (data && data.error && data.error.message) || "Request failed.";
+                    if (res.status === 401) throw new Error("That API key was rejected. Check it and re-enter it above.");
+                    throw new Error(msg);
+                }
+                return (data.content && data.content[0] && data.content[0].text) || "";
+            }
+
+            async function generateIdea() {
+                setLoadingIdea(true);
+                setIdea(null);
+                setHints([]);
+                setHintCount(0);
+                setReview(null);
+                setCode("");
+                setShowReview(false);
+                setActiveTab("hints");
+                setError(null);
+                try {
+                    const text = await callClaude(
+                        [{ role: "user", content: `Concept: ${concept}\nDifficulty: ${difficulty}\nGenerate a mini project idea.` }],
+                        `You are a Python coding tutor helping a beginner student practice specific concepts.
+Generate a short, fun, and achievable mini project idea.
+Format your response exactly like this:
+PROJECT: [one line project name]
+WHAT IT DOES: [1-2 sentences describing what the program does from the user's perspective]
+YOUR CHALLENGE: [1-2 sentences describing what the student needs to build, mentioning the concept]
+Keep it encouraging and real-world. No code. No solution. Just the idea.`
+                    );
+                    setIdea(text);
+                } catch (e) {
+                    setError(e.message || "Something went wrong generating the idea. Please try again.");
+                }
+                setLoadingIdea(false);
+            }
+
+            async function getHint() {
+                if (!idea) return;
+                setLoadingHint(true);
+                setError(null);
+                try {
+                    const text = await callClaude(
+                        [{ role: "user", content: `Concept being practiced: ${concept}\nProject: ${idea}\nPrevious hints given: ${hintCount}\nGive hint ${hintCount + 1}.` }],
+                        `You are a Python coding tutor. The student is working on a mini project.
+Give hint number ${hintCount + 1} — start vague and get more specific with each hint.
+Hint 1: a conceptual nudge, no code at all.
+Hint 2: describe the approach in plain English.
+Hint 3: show the key piece of syntax they need, briefly.
+Never give the full solution. Keep hints short — 2-3 sentences max.`
+                    );
+                    setHints((prev) => [...prev, text]);
+                    setHintCount((n) => n + 1);
+                } catch (e) {
+                    setError(e.message || "Something went wrong. Try again.");
+                }
+                setLoadingHint(false);
+            }
+
+            async function reviewCode() {
+                if (!code.trim() || !idea) return;
+                setLoadingReview(true);
+                setReview(null);
+                setError(null);
+                try {
+                    const text = await callClaude(
+                        [{ role: "user", content: `Project idea:\n${idea}\n\nConcept being practiced: ${concept}\nDifficulty: ${difficulty}\n\nStudent's code:\n\`\`\`python\n${code}\n\`\`\`\n\nReview this code.` }],
+                        `You are a supportive Python tutor reviewing a beginner's code.
+The student just tried to solve a mini project. Your job is to review their attempt honestly but kindly.
+
+Format your response exactly like this:
+VERDICT: [one of: "Great work!", "Almost there!", or "Keep going!"]
+WHAT WORKS: [1-3 bullet points of what they got right, starting with •]
+TO IMPROVE: [1-3 bullet points of specific things to fix or think about, starting with •]
+TIP: [one concrete tip — can include a short code snippet if helpful]
+
+Rules:
+- Never write their full solution for them
+- Be specific about what's right and wrong, not vague
+- Keep the total response under 200 words
+- Tone: encouraging but honest, like a good tutor`
+                    );
+                    setReview(text);
+                    setShowReview(true);
+                } catch (e) {
+                    setError(e.message || "Something went wrong. Try again.");
+                }
+                setLoadingReview(false);
+            }
+
+            function parseReview(text) {
+                const lines = text.split("\n").filter(Boolean);
+                const result = { verdict: "", works: [], improve: [], tip: "" };
+                let section = null;
+                for (const line of lines) {
+                    if (line.startsWith("VERDICT:")) { result.verdict = line.replace("VERDICT:", "").trim(); section = null; }
+                    else if (line.startsWith("WHAT WORKS:")) { section = "works"; }
+                    else if (line.startsWith("TO IMPROVE:")) { section = "improve"; }
+                    else if (line.startsWith("TIP:")) { result.tip = line.replace("TIP:", "").trim(); section = "tip"; }
+                    else if (section === "tip") { result.tip += " " + line.trim(); }
+                    else if (section === "works" && line.startsWith("•")) { result.works.push(line.replace("•", "").trim()); }
+                    else if (section === "improve" && line.startsWith("•")) { result.improve.push(line.replace("•", "").trim()); }
+                }
+                return result;
+            }
+
+            const verdictStyle = {
+                "Great work!": { bg: "#EAF3DE", text: "#27500A", border: "#C0DD97" },
+                "Almost there!": { bg: "#FAEEDA", text: "#633806", border: "#FAC775" },
+                "Keep going!": { bg: "#FCEBEB", text: "#791F1F", border: "#F7C1C1" },
+            };
+
+            const parsedReview = review ? parseReview(review) : null;
+            const vStyle = parsedReview ? (verdictStyle[parsedReview.verdict] || verdictStyle["Almost there!"]) : null;
+
+            return (
+                <div style={S.wrap}>
+                    <div style={{ marginBottom: "1.25rem" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
+                            <span style={{ fontSize: 22 }}>🐍</span>
+                            <h1 style={{ fontSize: 18, fontWeight: 600, margin: 0 }}>Python practice tool</h1>
+                        </div>
+                        <p style={{ fontSize: 13, color: "#666", margin: 0 }}>Generate a project idea, get hints, then review your code.</p>
+                    </div>
+
+                    {/* --- API key connect bar --- */}
+                    {!hasKey || editingKey ? (
+                        <div style={{ ...S.card, borderColor: "#d9c9a3", background: "#fffdf5" }}>
+                            <label style={S.label}>🔑 Connect your Anthropic API key</label>
+                            <p style={{ fontSize: 12.5, color: "#666", margin: "0 0 10px", lineHeight: 1.5 }}>
+                                This tool runs on your own free Anthropic account. Your key is saved only in this
+                                browser and is sent straight to Anthropic — never to us or anyone else.{" "}
+                                <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer" style={{ color: "#185FA5" }}>
+                                    Get a key here
+                                </a>.
+                            </p>
+                            <input
+                                type="password"
+                                value={keyDraft}
+                                onChange={(e) => setKeyDraft(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === "Enter") handleSaveKey(); }}
+                                placeholder="sk-ant-..."
+                                style={{ ...S.input, marginBottom: 8 }}
+                            />
+                            <button onClick={handleSaveKey} disabled={!keyDraft.trim()} style={S.primaryBtn(!keyDraft.trim())}>
+                                Save key & start
+                            </button>
+                            {hasKey && (
+                                <button onClick={() => setEditingKey(false)} style={{ ...S.secondaryBtn(false), marginTop: 8 }}>
+                                    Cancel
+                                </button>
+                            )}
+                        </div>
+                    ) : (
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12.5, color: "#3a7a3a", background: "#f1f7ec", border: "0.5px solid #cfe3bd", borderRadius: 8, padding: "7px 12px", marginBottom: "1rem" }}>
+                            <span>🔑 Your API key is connected</span>
+                            <span>
+                                <a onClick={() => { setEditingKey(true); setKeyDraft(""); }} style={{ color: "#185FA5", cursor: "pointer", marginRight: 12 }}>Change</a>
+                                <a onClick={handleRemoveKey} style={{ color: "#999", cursor: "pointer" }}>Remove</a>
+                            </span>
+                        </div>
+                    )}
+
+                    <div style={S.card}>
+                        <div style={{ marginBottom: 12 }}>
+                            <label style={S.label}>Concept to practice</label>
+                            <select value={concept} onChange={(e) => setConcept(e.target.value)} style={S.select}>
+                                {CONCEPTS.map((c) => <option key={c}>{c}</option>)}
+                            </select>
+                        </div>
+                        <div style={{ marginBottom: 14 }}>
+                            <label style={S.label}>Difficulty</label>
+                            <div style={{ display: "flex", gap: 8 }}>
+                                {DIFFICULTIES.map((d) => (
+                                    <button key={d} onClick={() => setDifficulty(d)} style={{
+                                        padding: "6px 14px", borderRadius: 99,
+                                        border: difficulty === d ? "1.5px solid #333" : "0.5px solid #ccc",
+                                        background: difficulty === d ? diffColor[d].bg : "#fff",
+                                        color: difficulty === d ? diffColor[d].text : "#666",
+                                        fontSize: 13, fontWeight: difficulty === d ? 500 : 400, cursor: "pointer",
+                                    }}>{d}</button>
+                                ))}
+                            </div>
+                        </div>
+                        <button onClick={generateIdea} disabled={loadingIdea} style={S.primaryBtn(loadingIdea)}>
+                            {loadingIdea ? "Generating idea..." : "Generate project idea"}
+                        </button>
+                    </div>
+
+                    {error && <div style={S.errorBox}>{error}</div>}
+
+                    {idea && (
+                        <div style={{ border: "0.5px solid #e0e0d8", borderRadius: 12, overflow: "hidden", marginBottom: "1rem" }}>
+                            <div style={S.ideaHeader}>
+                                <span style={{ color: "#fff", fontSize: 13, fontWeight: 500 }}>Your project idea</span>
+                                <Pill label={difficulty} color={diffColor[difficulty]} />
+                            </div>
+                            <div style={S.ideaBody}>
+                                {idea.split("\n").filter(Boolean).map((line, i) => {
+                                    const isLabel = line.startsWith("PROJECT:") || line.startsWith("WHAT IT DOES:") || line.startsWith("YOUR CHALLENGE:");
+                                    const parts = line.split(":");
+                                    return (
+                                        <div key={i} style={{ marginBottom: 10 }}>
+                                            {isLabel ? (
+                                                <>
+                                                    <SectionLabel>{parts[0]}</SectionLabel>
+                                                    <div style={{ fontSize: 14, color: "#1a1a1a", lineHeight: 1.5 }}>{parts.slice(1).join(":").trim()}</div>
+                                                </>
+                                            ) : (
+                                                <div style={{ fontSize: 14, color: "#333", lineHeight: 1.5 }}>{line}</div>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+
+                            <div style={{ borderTop: "0.5px solid #e0e0d8", background: "#f9f9f7" }}>
+                                <div style={{ display: "flex", borderBottom: "0.5px solid #e0e0d8" }}>
+                                    {["hints", "review"].map((tab) => (
+                                        <button key={tab} onClick={() => setActiveTab(tab)} style={{
+                                            flex: 1, padding: "10px", border: "none", background: activeTab === tab ? "#fff" : "transparent",
+                                            borderBottom: activeTab === tab ? "2px solid #1a1a1a" : "none",
+                                            fontSize: 13, fontWeight: activeTab === tab ? 500 : 400,
+                                            color: activeTab === tab ? "#1a1a1a" : "#888", cursor: "pointer",
+                                        }}>
+                                            {tab === "hints" ? `Hints ${hintCount > 0 ? `(${hintCount}/3)` : ""}` : "Review my code"}
+                                        </button>
+                                    ))}
+                                </div>
+
+                                {activeTab === "hints" && (
+                                    <div style={{ padding: "0.75rem 1.25rem" }}>
+                                        {hints.length > 0 && (
+                                            <div style={{ marginBottom: 12 }}>
+                                                {hints.map((hint, i) => (
+                                                    <div key={i} style={S.hintBox}>
+                                                        <span style={{ fontSize: 11, fontWeight: 500, color: "#378ADD", display: "block", marginBottom: 3 }}>Hint {i + 1}</span>
+                                                        {hint}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                        <button onClick={getHint} disabled={loadingHint || hintCount >= 3} style={S.secondaryBtn(loadingHint || hintCount >= 3)}>
+                                            {loadingHint ? "Getting hint..." : hintCount >= 3 ? "No more hints — try it yourself!" : `Get hint ${hintCount + 1} of 3`}
+                                        </button>
+                                    </div>
+                                )}
+
+                                {activeTab === "review" && (
+                                    <div style={{ padding: "0.75rem 1.25rem" }}>
+                                        <label style={{ ...S.label, marginBottom: 8 }}>Paste your Python code here</label>
+                                        <textarea
+                                            value={code}
+                                            onChange={(e) => setCode(e.target.value)}
+                                            placeholder="# paste your code here..."
+                                            style={S.textarea}
+                                        />
+                                        <button
+                                            onClick={reviewCode}
+                                            disabled={loadingReview || !code.trim()}
+                                            style={{ ...S.primaryBtn(loadingReview || !code.trim()), marginTop: 8, background: loadingReview || !code.trim() ? "#ccc" : "#185FA5" }}
+                                        >
+                                            {loadingReview ? "Reviewing..." : "Check my solution"}
+                                        </button>
+
+                                        {parsedReview && showReview && (
+                                            <div style={{ marginTop: 14 }}>
+                                                <div style={{ background: vStyle.bg, border: `0.5px solid ${vStyle.border}`, borderRadius: 8, padding: "10px 14px", marginBottom: 12 }}>
+                                                    <div style={{ fontSize: 16, fontWeight: 600, color: vStyle.text }}>{parsedReview.verdict}</div>
+                                                </div>
+
+                                                {parsedReview.works.length > 0 && (
+                                                    <div style={{ marginBottom: 10 }}>
+                                                        <SectionLabel>What works</SectionLabel>
+                                                        {parsedReview.works.map((w, i) => (
+                                                            <div key={i} style={{ display: "flex", gap: 8, fontSize: 13, color: "#333", lineHeight: 1.5, marginBottom: 4 }}>
+                                                                <span style={{ color: "#639922", fontWeight: 600 }}>✓</span>
+                                                                <span>{w}</span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+
+                                                {parsedReview.improve.length > 0 && (
+                                                    <div style={{ marginBottom: 10 }}>
+                                                        <SectionLabel>To improve</SectionLabel>
+                                                        {parsedReview.improve.map((w, i) => (
+                                                            <div key={i} style={{ display: "flex", gap: 8, fontSize: 13, color: "#333", lineHeight: 1.5, marginBottom: 4 }}>
+                                                                <span style={{ color: "#BA7517", fontWeight: 600 }}>→</span>
+                                                                <span>{w}</span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+
+                                                {parsedReview.tip && (
+                                                    <div style={{ background: "#E6F1FB", border: "0.5px solid #B5D4F4", borderRadius: 8, padding: "10px 14px" }}>
+                                                        <SectionLabel>Tip</SectionLabel>
+                                                        <div style={{ fontSize: 13, color: "#0C447C", lineHeight: 1.6, fontFamily: parsedReview.tip.includes("=") ? "monospace" : "inherit" }}>
+                                                            {parsedReview.tip}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {!idea && !loadingIdea && hasKey && !editingKey && (
+                        <div style={{ textAlign: "center", padding: "2rem 0", color: "#aaa", fontSize: 13 }}>
+                            Pick a concept above and generate your first project idea
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<PythonPracticeGenerator />);
+    </script>
+</body>
+</html>
